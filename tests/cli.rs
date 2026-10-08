@@ -572,3 +572,131 @@ fn search_strict_should_fail_when_repository_discovery_is_incomplete() {
 
     assert!(!output.status.success());
 }
+
+#[test]
+fn sort_color_always_should_render_a_table() {
+    let root = tempdir().expect("temporary directory should be created");
+    let repo = root.path().join("repo");
+    init_repo(&repo);
+    fs::write(repo.join("main.rs"), "fn main() {}\n").expect("source should be written");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_jcz"))
+        .args([
+            "repos",
+            "sort",
+            root.path().to_str().expect("test path should be UTF-8"),
+            "--color=always",
+        ])
+        .output()
+        .expect("jcz should run");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("output should be UTF-8");
+    assert!(stdout.contains("SIZE"), "missing header:\n{stdout}");
+    assert!(stdout.contains('│'), "missing table borders:\n{stdout}");
+    assert!(stdout.contains("\u{1b}[38;5;"), "missing 256-color escapes:\n{stdout}");
+    assert!(stdout.contains(repo.to_str().expect("test path should be UTF-8")));
+}
+
+#[test]
+fn search_color_always_should_render_grid_with_highlighting() {
+    let root = tempdir().expect("temporary directory should be created");
+    let repo = root.path().join("repo");
+    init_repo(&repo);
+    let source = repo.join("match.rs");
+    fs::write(&source, "fn needle() {}\n").expect("source should be written");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_jcz"))
+        .args([
+            "repos",
+            "search",
+            root.path().to_str().expect("test path should be UTF-8"),
+            "-P",
+            "needle",
+            "--color=always",
+        ])
+        .output()
+        .expect("jcz should run");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("output should be UTF-8");
+    assert!(stdout.contains('┬'), "missing grid rules:\n{stdout}");
+    assert!(stdout.contains(source.to_str().expect("test path should be UTF-8")));
+    assert!(stdout.contains("\u{1b}[38;5;"), "missing 256-color escapes:\n{stdout}");
+}
+
+#[test]
+fn search_all_should_find_content_only_reachable_from_the_reflog() {
+    let root = tempdir().expect("temporary directory should be created");
+    let repo = root.path().join("repo");
+    init_repo(&repo);
+    fs::write(repo.join("base.rs"), "fn base() {}\n").expect("base source should be written");
+    commit(&repo, "base");
+
+    git(&repo, &["switch", "-qc", "doomed"]);
+    fs::write(repo.join("secret.rs"), "needle_lost\n").expect("secret source should be written");
+    commit(&repo, "doomed");
+    git(&repo, &["switch", "-q", "main"]);
+    git(&repo, &["branch", "-qD", "doomed"]);
+
+    let plain = Command::new(env!("CARGO_BIN_EXE_jcz"))
+        .args([
+            "repos",
+            "search",
+            root.path().to_str().expect("test path should be UTF-8"),
+            "-P",
+            "needle_lost",
+        ])
+        .output()
+        .expect("jcz should run");
+    assert!(plain.status.success());
+    assert!(plain.stdout.is_empty(), "worktree search should find nothing");
+
+    let all = Command::new(env!("CARGO_BIN_EXE_jcz"))
+        .args([
+            "repos",
+            "search",
+            root.path().to_str().expect("test path should be UTF-8"),
+            "-P",
+            "needle_lost",
+            "--all",
+        ])
+        .output()
+        .expect("jcz should run");
+    assert!(all.status.success());
+    let stdout = String::from_utf8(all.stdout).expect("output should be UTF-8");
+    assert!(stdout.contains("secret.rs"), "missing match:\n{stdout}");
+    assert!(stdout.contains("needle_lost"), "missing match:\n{stdout}");
+}
+
+#[test]
+fn search_all_should_find_commit_messages() {
+    let root = tempdir().expect("temporary directory should be created");
+    let repo = root.path().join("repo");
+    init_repo(&repo);
+    fs::write(repo.join("base.rs"), "fn base() {}\n").expect("source should be written");
+    commit(&repo, "fix: needle_msg regression");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_jcz"))
+        .args([
+            "repos",
+            "search",
+            root.path().to_str().expect("test path should be UTF-8"),
+            "-P",
+            "needle_msg",
+            "--all",
+        ])
+        .output()
+        .expect("jcz should run");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("output should be UTF-8");
+    assert!(
+        stdout.contains(":message:"),
+        "missing message label:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("fix: needle_msg regression"),
+        "missing subject:\n{stdout}"
+    );
+}

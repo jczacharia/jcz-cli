@@ -1,6 +1,7 @@
 # jcz
 
-Fast personal command-line utilities.
+Fast personal command-line utilities. Intended usage, behavior contracts, and
+architecture live in [DESIGN.md](DESIGN.md).
 
 ```sh
 cargo install --path . --locked
@@ -23,6 +24,7 @@ jcz repos search [ROOT] -P "<PATTERN>" -g "<GLOB>"
 jcz repos search [ROOT] -P "<PATTERN>" -g "<GLOB>" -b
 jcz repos search [ROOT] -P "<PATTERN>" -b "<BRANCH_PATTERN>"
 jcz repos search [ROOT] -P "<PATTERN>" -b --no-cwd
+jcz repos search [ROOT] -P "<PATTERN>" --all      # every commit, reflog, lost commits, messages
 ```
 
 Search failures stay hidden and the command succeeds when any target was

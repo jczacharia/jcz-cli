@@ -9,6 +9,8 @@ anyhow = "1.0.102"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.6.5", features = ["cargo", "derive"] }
 clap-color-flag = "1.0.0"
+colorchoice = "1.0"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 ignore = "0.4.25"
 rayon = "1.11.0"
 tokei = "14.0.0"
