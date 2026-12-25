@@ -10,10 +10,11 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.6.5", features = ["cargo", "derive"] }
 clap-color-flag = "1.0.0"
 colorchoice = "1.0"
+terminal_size = "0.4"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 ignore = "0.4.25"
 rayon = "1.11.0"
-tokei = "14.0.0"
+tokei = "15.0.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"

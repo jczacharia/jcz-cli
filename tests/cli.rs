@@ -594,7 +594,10 @@ fn sort_color_always_should_render_a_table() {
     let stdout = String::from_utf8(output.stdout).expect("output should be UTF-8");
     assert!(stdout.contains("SIZE"), "missing header:\n{stdout}");
     assert!(stdout.contains('│'), "missing table borders:\n{stdout}");
-    assert!(stdout.contains("\u{1b}[38;5;"), "missing 256-color escapes:\n{stdout}");
+    assert!(
+        stdout.contains("\u{1b}[38;5;"),
+        "missing 256-color escapes:\n{stdout}"
+    );
     assert!(stdout.contains(repo.to_str().expect("test path should be UTF-8")));
 }
 
@@ -622,7 +625,10 @@ fn search_color_always_should_render_grid_with_highlighting() {
     let stdout = String::from_utf8(output.stdout).expect("output should be UTF-8");
     assert!(stdout.contains('┬'), "missing grid rules:\n{stdout}");
     assert!(stdout.contains(source.to_str().expect("test path should be UTF-8")));
-    assert!(stdout.contains("\u{1b}[38;5;"), "missing 256-color escapes:\n{stdout}");
+    assert!(
+        stdout.contains("\u{1b}[38;5;"),
+        "missing 256-color escapes:\n{stdout}"
+    );
 }
 
 #[test]
@@ -650,7 +656,10 @@ fn search_all_should_find_content_only_reachable_from_the_reflog() {
         .output()
         .expect("jcz should run");
     assert!(plain.status.success());
-    assert!(plain.stdout.is_empty(), "worktree search should find nothing");
+    assert!(
+        plain.stdout.is_empty(),
+        "worktree search should find nothing"
+    );
 
     let all = Command::new(env!("CARGO_BIN_EXE_jcz"))
         .args([

@@ -131,6 +131,8 @@ struct SearchSummary {
 struct Grep {
     path: PathBuf,
     branch: Option<String>,
+    /// `(date, subject)` of the commit being searched, for the decorated header.
+    info: Option<(String, String)>,
     line: String,
     text: String,
 }
@@ -319,11 +321,68 @@ fn grep_commits(
         greps.push(Grep {
             path,
             branch: Some(short),
+            info: None,
             line: number,
             text,
         });
     }
+    let matched = greps
+        .iter()
+        .filter_map(|grep| grep.branch.clone())
+        .collect::<HashSet<_>>();
+    let info = commit_info(repo, matched.iter().map(String::as_str))?;
+    for grep in &mut greps {
+        grep.info = grep
+            .branch
+            .as_deref()
+            .and_then(|short| info.get(short).cloned());
+    }
     Ok((plain, greps))
+}
+
+/// Commit date in local time, like `8 Oct 10:50`.
+const DATE_FORMAT: &str = "--date=format-local:%-d %b %H:%M";
+
+/// `8-char hash -> (date, subject)` for the given commits, in one git call.
+/// Keyed on our own 8-char prefix rather than `%h`, whose length varies.
+fn commit_info<'a>(
+    repo: &Path,
+    commits: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, (String, String)>> {
+    let commits = commits.collect::<Vec<_>>();
+    let mut info = HashMap::new();
+    if commits.is_empty() {
+        return Ok(info);
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "log",
+            "--no-walk=unsorted",
+            DATE_FORMAT,
+            "--format=%H%x00%cd%x00%s",
+        ])
+        .args(&commits)
+        .arg("--")
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "git log failed in {}: {}",
+            repo.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.splitn(3, '\0');
+        if let (Some(hash), Some(date), Some(subject)) =
+            (fields.next(), fields.next(), fields.next())
+        {
+            let short = hash[..hash.len().min(8)].to_owned();
+            info.insert(short, (date.to_owned(), subject.to_owned()));
+        }
+    }
+    Ok(info)
 }
 
 /// Commit messages across all refs and the reflog, as
@@ -337,7 +396,8 @@ fn grep_messages(repo: &Path, pattern: &str) -> Result<(Vec<u8>, Vec<Grep>)> {
             "--all",
             "--reflog",
             "--perl-regexp",
-            "--format=%h%x00%s",
+            DATE_FORMAT,
+            "--format=%h%x00%cd%x00%s",
         ])
         .arg(format!("--grep={pattern}"))
         .output()?;
@@ -351,13 +411,16 @@ fn grep_messages(repo: &Path, pattern: &str) -> Result<(Vec<u8>, Vec<Grep>)> {
     let mut plain = Vec::new();
     let mut greps = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let Some((hash, subject)) = line.split_once('\0') else {
+        let mut fields = line.splitn(3, '\0');
+        let (Some(hash), Some(date), Some(subject)) = (fields.next(), fields.next(), fields.next())
+        else {
             continue;
         };
         writeln!(plain, "{}:message:{hash}:{subject}", repo.display())?;
         greps.push(Grep {
             path: repo.to_path_buf(),
             branch: Some("message".to_owned()),
+            info: Some((date.to_owned(), subject.to_owned())),
             line: hash.to_owned(),
             text: subject.to_owned(),
         });
@@ -457,6 +520,9 @@ fn search_branch(
 ) -> Result<(Vec<u8>, Vec<Grep>)> {
     let mut matches = Vec::new();
     let mut greps = Vec::new();
+    let info = commit_info(repo, std::iter::once(commit))?
+        .into_values()
+        .next();
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -509,6 +575,7 @@ fn search_branch(
         greps.push(Grep {
             path,
             branch: Some(branch.to_owned()),
+            info: info.clone(),
             line: String::from_utf8_lossy(&remainder[..line_separator]).into_owned(),
             text: String::from_utf8_lossy(&remainder[line_separator + 1..])
                 .trim_end_matches('\n')
@@ -572,6 +639,7 @@ fn search_worktree(
         greps.push(Grep {
             path: path_from_git(path),
             branch: None,
+            info: None,
             line: number.to_owned(),
             text: text.to_owned(),
         });
@@ -582,19 +650,18 @@ fn search_worktree(
 /// bat-style grid: a header rule with the file (and branch), then a
 /// line-number gutter beside syntax-highlighted match text.
 fn render_grid(matches: &[Grep], out: &mut impl Write) -> std::io::Result<()> {
-    const GREY: &str = "\x1b[38;5;240m";
     const BOLD: &str = "\x1b[1m";
-    const YELLOW: &str = "\x1b[38;5;179m";
     const RESET: &str = "\x1b[0m";
-    // ponytail: $COLUMNS or 100; a terminal-size crate if this ever matters
-    let width = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|columns| columns.parse::<usize>().ok())
-        .unwrap_or(236);
+
+    let (light_grey, green, grey, yellow) =
+        (fg("#B1AAA0"), fg("#1CDC9A"), fg("#585858"), fg("#D7AF5F"));
 
     let mut index = 0;
     while index < matches.len() {
         let head = &matches[index];
+        // re-read per group so a resize mid-search applies to later output
+        let width =
+            terminal_size::terminal_size().map_or(100, |(columns, _)| usize::from(columns.0));
         let group_end = matches[index..]
             .iter()
             .position(|entry| entry.path != head.path || entry.branch != head.branch)
@@ -609,7 +676,7 @@ fn render_grid(matches: &[Grep], out: &mut impl Write) -> std::io::Result<()> {
         let body = width.saturating_sub(gutter + 3).max(10);
         let rule = |joint: &str| {
             format!(
-                "{GREY}{}{joint}{}{RESET}",
+                "{grey}{}{joint}{}{RESET}",
                 "─".repeat(gutter + 2),
                 "─".repeat(body)
             )
@@ -619,23 +686,27 @@ fn render_grid(matches: &[Grep], out: &mut impl Write) -> std::io::Result<()> {
         let branch = head
             .branch
             .as_deref()
-            // .map(|branch| format!("  {YELLOW}({branch}{RESET} {datetime_short} {GREY}{message}{RESET}{YELLOW}){RESET}"))
-            .map(|branch| format!("  {YELLOW}({branch}){RESET}"))
+            .map(|branch| match &head.info {
+                Some((date, subject)) => {
+                    format!("  {light_grey}{branch}{RESET}  {yellow}{date}{RESET}  {green}{subject}{RESET}")
+                }
+                None => format!("  {branch}"),
+            })
             .unwrap_or_default();
         writeln!(
             out,
-            "{:gutter$}  {GREY}│{RESET} {BOLD}{}{RESET}{branch}",
+            "{:gutter$}  {grey}│{RESET} {BOLD}{}{RESET}{branch}",
             "",
             head.path.display(),
         )?;
         writeln!(out, "{}", rule("┼"))?;
         for entry in group {
-            writeln!(
-                out,
-                "{GREY}{:>gutter$}{RESET}  {GREY}│{RESET} {}",
-                entry.line,
-                highlight(&entry.path, &entry.text),
-            )?;
+            let mut number = entry.line.as_str();
+            // rule is gutter+3 wide before its dashes; rows add one more space
+            for row in highlight(&entry.path, &entry.text, body - 1) {
+                writeln!(out, "{grey}{number:>gutter$}{RESET}  {grey}│{RESET} {row}")?;
+                number = "";
+            }
         }
         writeln!(out, "{}", rule("┴"))?;
         index = group_end;
@@ -643,8 +714,9 @@ fn render_grid(matches: &[Grep], out: &mut impl Write) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Syntax-highlight one line by file extension, emitting xterm-256 colors.
-fn highlight(path: &Path, text: &str) -> String {
+/// Syntax-highlight one line by file extension, emitting xterm-256 colors,
+/// wrapped into rows of at most `width` visible characters (bat-style).
+fn highlight(path: &Path, text: &str, width: usize) -> Vec<String> {
     static ASSETS: OnceLock<(SyntaxSet, Theme)> = OnceLock::new();
     let (syntaxes, theme) = ASSETS.get_or_init(|| {
         let syntaxes = SyntaxSet::load_defaults_newlines();
@@ -662,22 +734,50 @@ fn highlight(path: &Path, text: &str) -> String {
     // ponytail: each line highlights without file context, so multi-line
     // constructs (block comments, raw strings) may render as ordinary code
     let mut lines = HighlightLines::new(syntax, theme);
-    match lines.highlight_line(text, syntaxes) {
+    // ponytail: tabs become 4 spaces so column counting stays honest; wide
+    // (CJK/emoji) chars still count as one column, a unicode-width crate if it matters
+    let text = text.replace('\t', "    ");
+    match lines.highlight_line(&text, syntaxes) {
         Ok(ranges) => {
-            let mut rendered = String::with_capacity(text.len() * 2);
+            let mut rows = Vec::new();
+            let mut row = String::with_capacity(text.len() * 2);
+            let mut column = 0;
             for (style, piece) in ranges {
-                rendered.push_str(&format!("\x1b[38;5;{}m{piece}", ansi256(style.foreground)));
+                let color = style.foreground;
+                let escape = format!("\x1b[38;5;{}m", ansi256(color.r, color.g, color.b));
+                row.push_str(&escape);
+                for character in piece.chars() {
+                    if column == width {
+                        row.push_str("\x1b[0m");
+                        rows.push(std::mem::replace(&mut row, escape.clone()));
+                        column = 0;
+                    }
+                    row.push(character);
+                    column += 1;
+                }
             }
-            rendered.push_str("\x1b[0m");
-            rendered
+            row.push_str("\x1b[0m");
+            rows.push(row);
+            rows
         }
-        Err(_) => text.to_owned(),
+        Err(_) => text
+            .chars()
+            .collect::<Vec<_>>()
+            .chunks(width)
+            .map(|chunk| chunk.iter().collect())
+            .collect(),
     }
 }
 
+/// `"#rrggbb"` → foreground escape for the nearest xterm-256 color.
+fn fg(hex: &str) -> String {
+    let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).expect("hex color literal");
+    let [_, r, g, b] = rgb.to_be_bytes();
+    format!("\x1b[38;5;{}m", ansi256(r, g, b))
+}
+
 /// Nearest xterm-256 index: 6x6x6 color cube plus the grayscale ramp.
-fn ansi256(color: syntect::highlighting::Color) -> u8 {
-    let (r, g, b) = (color.r, color.g, color.b);
+fn ansi256(r: u8, g: u8, b: u8) -> u8 {
     if r == g && g == b {
         return match r {
             0..=7 => 16,
@@ -685,6 +785,13 @@ fn ansi256(color: syntect::highlighting::Color) -> u8 {
             _ => 232 + (u16::from(r) - 8).div_euclid(10) as u8,
         };
     }
-    let scale = |channel: u8| (u16::from(channel) * 5 + 127) / 255;
-    (16 + 36 * scale(r) + 6 * scale(g) + scale(b)) as u8
+    // xterm cube levels are not evenly spaced; snap each channel to the nearest
+    let level = |channel: u8| {
+        [0u8, 95, 135, 175, 215, 255]
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, level)| level.abs_diff(channel))
+            .map_or(0, |(index, _)| index as u8)
+    };
+    16 + 36 * level(r) + 6 * level(g) + level(b)
 }

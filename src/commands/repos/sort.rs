@@ -173,7 +173,10 @@ fn print_table(headers: &[&str], rows: &[Vec<String>]) {
     const YELLOW: &str = "\x1b[38;5;179m";
     const RESET: &str = "\x1b[0m";
 
-    let mut widths = headers.iter().map(|header| header.len()).collect::<Vec<_>>();
+    let mut widths = headers
+        .iter()
+        .map(|header| header.len())
+        .collect::<Vec<_>>();
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             // ponytail: char count, not display width; paths and sizes are ASCII
